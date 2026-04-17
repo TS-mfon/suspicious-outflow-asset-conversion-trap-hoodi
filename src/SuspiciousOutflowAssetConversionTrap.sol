@@ -40,21 +40,23 @@ contract SuspiciousOutflowAssetConversionTrap is ITrap {
         uint256 bridgeRouterTouches;
         uint256 blockNumber;
         bool withdrawalsPaused;
+        bool sampleValid;
     }
 
     function collect() external view returns (bytes memory) {
         if (TARGET.code.length == 0) {
             return abi.encode(
                 CollectOutput({
-                    ethBalance: 25_000 ether,
+                    ethBalance: 0,
                     trxBridgeOut: 0,
-                    stablecoinBalance: 975_000 ether,
-                    recentOutflow: 5_000 ether,
+                    stablecoinBalance: 0,
+                    recentOutflow: 0,
                     wethRouteVolume: 0,
                     dexRouterTouches: 0,
                     bridgeRouterTouches: 0,
                     blockNumber: block.number,
-                    withdrawalsPaused: false
+                    withdrawalsPaused: false,
+                    sampleValid: false
                 })
             );
         }
@@ -80,21 +82,23 @@ contract SuspiciousOutflowAssetConversionTrap is ITrap {
                     dexRouterTouches: dexRouterTouches,
                     bridgeRouterTouches: bridgeRouterTouches,
                     blockNumber: blockNumber,
-                    withdrawalsPaused: withdrawalsPaused
+                    withdrawalsPaused: withdrawalsPaused,
+                    sampleValid: true
                 })
             );
         } catch {
             return abi.encode(
                 CollectOutput({
-                    ethBalance: 25_000 ether,
+                    ethBalance: 0,
                     trxBridgeOut: 0,
-                    stablecoinBalance: 975_000 ether,
-                    recentOutflow: 5_000 ether,
+                    stablecoinBalance: 0,
+                    recentOutflow: 0,
                     wethRouteVolume: 0,
                     dexRouterTouches: 0,
                     bridgeRouterTouches: 0,
                     blockNumber: block.number,
-                    withdrawalsPaused: false
+                    withdrawalsPaused: false,
+                    sampleValid: false
                 })
             );
         }
@@ -102,6 +106,7 @@ contract SuspiciousOutflowAssetConversionTrap is ITrap {
 
     function shouldRespond(bytes[] calldata data) external pure returns (bool, bytes memory) {
         if (data.length < REQUIRED_SAMPLES) return (false, bytes(""));
+        if (!_validWindow(data)) return (false, bytes(""));
 
         CollectOutput memory latest = abi.decode(data[0], (CollectOutput));
         if (latest.withdrawalsPaused) return (false, bytes(""));
@@ -128,6 +133,20 @@ contract SuspiciousOutflowAssetConversionTrap is ITrap {
 
     function _holdings(CollectOutput memory item) internal pure returns (uint256) {
         return item.ethBalance + item.stablecoinBalance;
+    }
+
+    function _validWindow(bytes[] calldata data) internal pure returns (bool) {
+        CollectOutput memory previous = abi.decode(data[0], (CollectOutput));
+        if (!previous.sampleValid) return false;
+
+        for (uint256 i = 1; i < data.length; i++) {
+            CollectOutput memory current = abi.decode(data[i], (CollectOutput));
+            if (!current.sampleValid) return false;
+            if (previous.blockNumber != current.blockNumber + 1) return false;
+            previous = current;
+        }
+
+        return true;
     }
 
     function _isSudden(bytes[] calldata data, uint256 latestOutflow) internal pure returns (bool) {

@@ -8,6 +8,7 @@ import "../src/mocks/SuspiciousOutflowAssetConversionProtocolMock.sol";
 interface Vm {
     function etch(address target, bytes calldata newRuntimeBytecode) external;
     function prank(address sender) external;
+    function roll(uint256 blockNumber) external;
 }
 
 contract TestBase {
@@ -54,8 +55,11 @@ contract TestBase {
     ) internal returns (bytes[] memory data) {
         data = new bytes[](4);
         data[data.length - 1] = trap.collect();
+        vm.roll(block.number + 1);
         data[data.length - 2] = trap.collect();
+        vm.roll(block.number + 1);
         data[data.length - 3] = trap.collect();
+        vm.roll(block.number + 1);
         if (mode == 1) {
             protocol.stageSuspiciousOutflow();
         } else if (mode == 2) {
@@ -72,6 +76,15 @@ contract TrapLifecycleTest is TestBase {
             abi.decode(trap.collect(), (SuspiciousOutflowAssetConversionTrap.CollectOutput));
         assertEq(out.stablecoinBalance, 975_000 ether, "stablecoin balance encoded");
         assertEq(out.blockNumber, block.number, "block number encoded");
+        assertTrue(out.sampleValid, "healthy target sample is valid");
+    }
+
+    function testCollectMarksMissingTargetInvalid() public {
+        SuspiciousOutflowAssetConversionTrap trap = new SuspiciousOutflowAssetConversionTrap();
+        SuspiciousOutflowAssetConversionTrap.CollectOutput memory out =
+            abi.decode(trap.collect(), (SuspiciousOutflowAssetConversionTrap.CollectOutput));
+        assertFalse(out.sampleValid, "missing target sample is invalid");
+        assertEq(out.stablecoinBalance, 0, "missing target must not fabricate holdings");
     }
 
     function testShouldRespondFalseOnHealthyWindow() public {
@@ -95,6 +108,47 @@ contract TrapLifecycleTest is TestBase {
             selector := mload(add(payload, 32))
         }
         assertEq(selector, SuspiciousOutflowAssetConversionResponse.pauseWithdrawals.selector, "response selector");
+    }
+
+    function testShouldRespondFalseOnReversedWindow() public {
+        (SuspiciousOutflowAssetConversionTrap trap,, SuspiciousOutflowAssetConversionProtocolMock protocol) = _deploy();
+        bytes[] memory contiguous = _samples(trap, protocol, 1);
+        bytes[] memory reversed = new bytes[](4);
+        for (uint256 i = 0; i < contiguous.length; i++) {
+            reversed[i] = contiguous[contiguous.length - 1 - i];
+        }
+
+        (bool ok,) = trap.shouldRespond(reversed);
+        assertFalse(ok, "oldest-first window must not trigger");
+    }
+
+    function testShouldRespondFalseOnGappedWindow() public {
+        (SuspiciousOutflowAssetConversionTrap trap,, SuspiciousOutflowAssetConversionProtocolMock protocol) = _deploy();
+        bytes[] memory data = new bytes[](4);
+
+        data[3] = trap.collect();
+        vm.roll(block.number + 1);
+        data[2] = trap.collect();
+        vm.roll(block.number + 2);
+        data[1] = trap.collect();
+        vm.roll(block.number + 1);
+        protocol.stageSuspiciousOutflow();
+        data[0] = trap.collect();
+
+        (bool ok,) = trap.shouldRespond(data);
+        assertFalse(ok, "non-contiguous window must not trigger");
+    }
+
+    function testShouldRespondFalseOnInvalidSample() public {
+        (SuspiciousOutflowAssetConversionTrap trap,, SuspiciousOutflowAssetConversionProtocolMock protocol) = _deploy();
+        bytes[] memory data = _samples(trap, protocol, 1);
+        SuspiciousOutflowAssetConversionTrap.CollectOutput memory invalid =
+            abi.decode(data[1], (SuspiciousOutflowAssetConversionTrap.CollectOutput));
+        invalid.sampleValid = false;
+        data[1] = abi.encode(invalid);
+
+        (bool ok,) = trap.shouldRespond(data);
+        assertFalse(ok, "invalid sample must not trigger");
     }
 }
 
@@ -149,9 +203,13 @@ contract FuzzTest is TestBase {
         protocol.stageSuspiciousOutflow();
         protocol.pauseWithdrawals();
         bytes[] memory data = new bytes[](4);
-        for (uint256 i = 0; i < data.length; i++) {
-            data[i] = trap.collect();
-        }
+        data[3] = trap.collect();
+        vm.roll(block.number + 1);
+        data[2] = trap.collect();
+        vm.roll(block.number + 1);
+        data[1] = trap.collect();
+        vm.roll(block.number + 1);
+        data[0] = trap.collect();
         (bool ok,) = trap.shouldRespond(data);
         assertFalse(ok, "already paused");
     }
